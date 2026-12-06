@@ -1,9 +1,12 @@
 -module(gleam_stdlib).
 
+-compile({inline, [{is_grapheme_break, 2}]}).
+
 -export([
     map_get/2, iodata_append/2, identity/1, parse_int/1, parse_float/1,
     less_than/2, string_pop_grapheme/1, string_pop_codeunit/1,
-    string_starts_with/2, wrap_list/1, string_ends_with/2, string_pad/4,
+    string_split/2, string_split_once/2, string_starts_with/2, wrap_list/1,
+    string_ends_with/2, string_pad/4,
     uri_parse/1, bit_array_slice/3, percent_encode/1, percent_decode/1,
     base64_decode/1, parse_query/1, bit_array_concat/1,
     base64_encode/2, tuple_get/2, classify_dynamic/1, print/1,
@@ -93,6 +96,90 @@ parse_float(String) ->
 
 less_than(Lhs, Rhs) ->
     Lhs < Rhs.
+
+%% Try byte-wise splitting first, then check the grapheme boundary at each cut.
+string_split(String, <<>>) -> gleam@string:to_graphemes(String);
+string_split(String, Sep) ->
+    {_, Compiled, _} = Pattern = split_pattern(Sep),
+    Candidates = binary:split(String, Compiled, [global]),
+    check_splits(String, Candidates, Pattern).
+
+string_split_once(_, <<>>) -> {error, nil};
+string_split_once(String, Sep) ->
+    {_, Compiled, _} = Pattern = split_pattern(Sep),
+    case find_valid_split(String, Pattern, binary:match(String, Compiled)) of
+        nomatch -> {error, nil};
+        {_, Before, After} -> {ok, {Before, After}}
+    end.
+
+split_pattern(Sep) ->
+    {Sep, binary:compile_pattern(Sep), lists:last(unicode:characters_to_list(Sep))}.
+
+check_splits(String, [_ | CandidatesToCheck] = Candidates, {Sep, _, Last} = Pattern) ->
+    case first_invalid_split(CandidatesToCheck, Sep, Last, 0) of
+        none -> Candidates;
+        Index -> repair_split(String, Candidates, Index, Pattern)
+    end.
+
+first_invalid_split([], _, _, _) -> none;
+% An empty candidate between two separators means the next code point
+% comes from the second separator.
+first_invalid_split([<<>>, NextCandidate | MoreCandidates], Sep, Last, Index) ->
+    first_invalid_split([Sep, NextCandidate | MoreCandidates], Sep, Last, Index);
+first_invalid_split([Candidate | MoreCandidates], Sep, Last, Index) ->
+    case is_grapheme_break(Last, Candidate) of
+        true -> first_invalid_split(MoreCandidates, Sep, Last, Index + 1);
+        false -> Index
+    end.
+
+
+%% Reuse the candidates once a valid match lines up with a candidate cut.
+repair_split(String, Candidates, Index, {Sep, Compiled, _} = Pattern) ->
+    {ValidFields, [Candidate, NextCandidate | MoreCandidates]} = lists:split(Index, Candidates),
+    % Each accepted field accounts for one separator in the original string.
+    Offset = iolist_size(ValidFields) + Index * byte_size(Sep),
+    <<_:Offset/binary, StringToRepair/binary>> = String,
+    NextCandidateCut = byte_size(Candidate) + byte_size(Sep) + byte_size(NextCandidate),
+    Retry = match_after(StringToRepair, Compiled, byte_size(Candidate)),
+    Match = find_valid_split(StringToRepair, Pattern, Retry),
+    ValidFields ++ split_at_match(StringToRepair, Pattern, Match,
+                                  {NextCandidateCut, MoreCandidates}).
+
+
+split_at_match(String, _, nomatch, _) -> [String];
+%% This match passed a candidate cut. Advance to the next candidate.
+split_at_match(String, {Sep, _, _} = Pattern, {Pos, _, _} = Match, {Cut, [Candidate | MoreCandidates]}) when Cut < Pos ->
+    NextCandidateCut = Cut + byte_size(Sep) + byte_size(Candidate),
+    split_at_match(String, Pattern, Match, {NextCandidateCut, MoreCandidates});
+%% At a candidate cut, Candidates already contains the native split of AfterMatch.
+split_at_match(_, Pattern, {Cut, BeforeMatch, AfterMatch}, {Cut, Candidates}) ->
+    [BeforeMatch | check_splits(AfterMatch, Candidates, Pattern)];
+split_at_match(_, {Sep, Compiled, _} = Pattern, {Pos, BeforeMatch, AfterMatch}, {Cut, Candidates}) ->
+    NextBulk = {Cut - (Pos + byte_size(Sep)), Candidates},
+    Match = find_valid_split(AfterMatch, Pattern, binary:match(AfterMatch, Compiled)),
+    [BeforeMatch | split_at_match(AfterMatch, Pattern, Match, NextBulk)].
+
+find_valid_split(_, _, nomatch) -> nomatch;
+find_valid_split(String, {_, Compiled, Last} = Pattern, {Pos, Size}) ->
+    <<BeforeMatch:Pos/binary, _:Size/binary, AfterMatch/binary>> = String,
+    case is_grapheme_break(Last, AfterMatch) of
+        true -> {Pos, BeforeMatch, AfterMatch};
+        false -> find_valid_split(String, Pattern, match_after(String, Compiled, Pos))
+    end.
+
+%% Retry one byte past a rejected match's start so overlapping matches are visible.
+match_after(String, Pattern, Pos) ->
+    Start = Pos + 1,
+    binary:match(String, Pattern, [{scope, {Start, byte_size(String) - Start}}]).
+
+is_grapheme_break(_, <<>>) -> true;
+%% CR and LF together form one grapheme.
+is_grapheme_break($\r, <<$\n, _/binary>>) -> false;
+%% All other ASCII pairs have a break between them.
+is_grapheme_break(Last, <<Next, _/binary>>) when Last < 128, Next < 128 -> true;
+%% next_grapheme returns the code point itself for a single-code-point grapheme.
+is_grapheme_break(Last, <<Next/utf8, _/binary>>) ->
+    hd(string:next_grapheme([Last, Next])) =:= Last.
 
 string_starts_with(_, <<>>) -> true;
 string_starts_with(String, Prefix) when byte_size(Prefix) > byte_size(String) -> false;

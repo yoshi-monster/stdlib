@@ -335,12 +335,9 @@ pub fn ends_with(string: String, suffix: String) -> Bool
 ///   == ["home", "gleam", "desktop", ""]
 /// ```
 ///
-pub fn split(string: String, on substring: String) -> List(String) {
-  case substring {
-    "" -> to_graphemes(string)
-    _ -> do_split(string, substring, All)
-  }
-}
+@external(erlang, "gleam_stdlib", "string_split")
+@external(javascript, "../gleam_stdlib.mjs", "split")
+pub fn split(string: String, on substring: String) -> List(String)
 
 /// Splits a `String` a single time on the given substring,
 /// returning an `Error` if substring not present.
@@ -360,31 +357,12 @@ pub fn split(string: String, on substring: String) -> List(String) {
 /// assert string.split_once("home/gleam/desktop/", on: "?") == Error(Nil)
 /// ```
 ///
+@external(erlang, "gleam_stdlib", "string_split_once")
 @external(javascript, "../gleam_stdlib.mjs", "split_once")
 pub fn split_once(
   string: String,
   on substring: String,
-) -> Result(#(String, String), Nil) {
-  case erl_split_once(string, substring) {
-    [first, rest] -> Ok(#(first, rest))
-    _ -> Error(Nil)
-  }
-}
-
-@external(erlang, "string", "split")
-fn erl_split_once(string: String, substring: String) -> List(String)
-
-type SplitDirection {
-  All
-}
-
-@external(erlang, "string", "split")
-@external(javascript, "../gleam_stdlib.mjs", "split")
-fn do_split(
-  string: String,
-  substring: String,
-  direction: SplitDirection,
-) -> List(String)
+) -> Result(#(String, String), Nil)
 
 /// Creates a new `String` by joining two `String`s together.
 ///

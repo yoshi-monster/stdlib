@@ -1,4 +1,5 @@
 import gleam/dict
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/order
 import gleam/string
@@ -6,8 +7,6 @@ import gleam_stdlib_test.{Erlang, JavaScript, current_target}
 
 @target(erlang)
 import gleam/int
-@target(erlang)
-import gleam/list
 @target(erlang)
 import gleam/result
 
@@ -82,9 +81,56 @@ pub fn split_empty_test() {
     == ["G", "l", "e", "a", "m", " ", "O", "n", " ", "B", "e", "a", "m"]
 }
 
-pub fn split_once_empty_separator_test() {
-  assert string.split_once("abc", "") == Error(Nil)
-  assert string.split_once("", "") == Error(Nil)
+pub fn split_grapheme_boundaries_test() {
+  assert string.split("a,b,\u{301}c,d,", ",") == ["a", "b,\u{301}c", "d", ""]
+  assert string.split("a,\u{301}b,c,\u{301}d,e", ",")
+    == ["a,\u{301}b", "c,\u{301}d", "e"]
+  assert string.split("a\r\nb\rc", "\r") == ["a\r\nb", "c"]
+  assert string.split("a\r\nb", "\n") == ["a\r", "b"]
+  assert string.split("e\u{301}", "\u{301}") == ["e", ""]
+  assert string.split("a🏽ax", "a") == ["a🏽", "x"]
+  assert string.split("🇬🇧🇺🇸", "🇬🇧") == ["🇬🇧🇺🇸"]
+}
+
+pub fn split_ideographic_variation_selector_test() {
+  let text = "漢\u{E0100}と漢字"
+  assert string.split(text, "漢") == ["漢\u{E0100}と", "字"]
+  assert string.split_once(text, "漢") == Ok(#("漢\u{E0100}と", "字"))
+}
+
+pub fn split_hangul_jamo_test() {
+  let text = "가,ᄀx"
+  assert string.split(text, "ᄀ") == ["가,", "x"]
+  assert string.split_once(text, "ᄀ") == Ok(#("가,", "x"))
+}
+
+pub fn split_mixed_width_graphemes_across_batches_test() {
+  let fields = list.repeat(["👋🏽", "漢", "😀", "\u{0}"], times: 35) |> list.flatten
+  assert string.split(string.join(fields, with: "👋"), on: "👋") == fields
+}
+
+pub fn split_overlapping_graphemes_test() {
+  let mark = "\u{301}"
+  let pair = mark <> mark
+  assert string.split(pair <> mark <> "x", mark) == [pair, "x"]
+  assert string.split(pair <> pair <> mark, pair) == [pair <> mark, ""]
+  assert string.split("a" <> pair <> mark <> "b" <> pair, pair)
+    == ["a" <> mark, "b", ""]
+  let shifted = pair <> mark <> "b" <> pair
+  assert string.split(shifted <> "c" <> shifted, pair)
+    == [mark, "b", "c" <> mark, "b", ""]
+  assert string.split(
+      "a" <> pair <> "b" <> pair <> mark <> "c" <> pair <> "d" <> pair,
+      pair,
+    )
+    == ["a", "b" <> mark, "c", "d", ""]
+}
+
+pub fn split_overlapping_successive_separators_test() {
+  let mark = "\u{301}"
+  let separator = "aa" <> mark <> "aa"
+  let text = separator <> mark <> "aaa" <> mark <> "aa" <> mark <> "aaaa"
+  assert string.split(text, separator) == ["aa" <> mark, "a" <> mark, "aa"]
 }
 
 pub fn split_once_ok_test() {
@@ -98,6 +144,20 @@ pub fn split_once_not_found_test() {
 
 pub fn split_once_empty_test() {
   assert string.split_once("", ",") == Error(Nil)
+}
+
+pub fn split_once_empty_separator_test() {
+  assert string.split_once("abc", "") == Error(Nil)
+  assert string.split_once("", "") == Error(Nil)
+}
+
+pub fn split_once_grapheme_boundaries_test() {
+  assert string.split_once("a\r\nb\rc\rd", "\r") == Ok(#("a\r\nb", "c\rd"))
+  assert string.split_once("a,\u{301}", ",") == Error(Nil)
+  assert string.split_once("a,\u{301}b,c,d", ",") == Ok(#("a,\u{301}b", "c,d"))
+  let mark = "\u{301}"
+  let pair = mark <> mark
+  assert string.split_once(pair <> mark, pair) == Ok(#(mark, ""))
 }
 
 pub fn replace_test() {

@@ -190,8 +190,103 @@ export function add(a, b) {
   return a + b;
 }
 
-export function split(xs, pattern) {
-  return arrayToList(xs.split(pattern));
+export function split(string, pattern) {
+  if (pattern === "") return graphemes(string);
+
+  const candidates = string.split(pattern);
+  if (candidates.length === 1 || pattern.endsWith("\n")) {
+    return arrayToList(candidates);
+  }
+  const isBoundary = split_boundary_checker(string, pattern, candidates);
+  let candidateStart = 0;
+  let fieldStart = 0;
+  let kept = 0;
+  for (let i = 0; i < candidates.length - 1; i++) {
+    const candidate = candidates[i];
+    const candidateCut = candidateStart + candidate.length;
+    const separatorEnd = candidateCut + pattern.length;
+    // Native split omits matches starting inside this separator. Once we reach
+    // its end, the next candidate already tells us where to look.
+    let validMatch = candidateCut;
+    if (fieldStart > candidateCut || !isBoundary(separatorEnd, i)) {
+      const start = Math.max(fieldStart, candidateCut + 1);
+      validMatch = find_valid_split(string, pattern, isBoundary, start, separatorEnd);
+    }
+    if (validMatch !== -1) {
+      candidates[kept++] = fieldStart === candidateStart && validMatch === candidateCut
+        ? candidate
+        : string.slice(fieldStart, validMatch);
+      fieldStart = validMatch + pattern.length;
+    }
+    candidateStart = separatorEnd;
+  }
+  candidates[kept++] = fieldStart === candidateStart
+    ? candidates[candidates.length - 1]
+    : string.slice(fieldStart);
+  if (kept < candidates.length) candidates.length = kept;
+  return arrayToList(candidates);
+}
+
+export function split_once(string, pattern) {
+  if (pattern === "") return Result$Error(Nil);
+  const isBoundary = split_boundary_checker(string, pattern);
+  const match = find_valid_split(string, pattern, isBoundary, 0, string.length);
+  if (match === -1) return Result$Error(Nil);
+  return Result$Ok([string.slice(0, match), string.slice(match + pattern.length)]);
+}
+
+function last_code_point(string) {
+  const pair = string.codePointAt(string.length - 2);
+  return pair > 0xffff ? pair : string.charCodeAt(string.length - 1);
+}
+
+function find_valid_split(string, pattern, isBoundary, start, limit) {
+  while (start < limit) {
+    const index = string.indexOf(pattern, start);
+    if (index === -1 || index >= limit) break;
+    if (isBoundary(index + pattern.length)) return index;
+    start = index + 1;
+  }
+  return -1;
+}
+
+const splitBatchSize = 64;
+
+function split_boundary_checker(string, pattern, candidates) {
+  // OTP checks the separator's last code point against the next code point.
+  const last = last_code_point(pattern);
+  const left = String.fromCodePoint(last);
+  let batchStart = -splitBatchSize;
+  let segments;
+
+  return (end, candidate) => {
+    if (end === string.length) return true;
+    const next = string.codePointAt(end);
+    if (last < 128 && next < 128) return last !== 13 || next !== 10;
+
+    // A single match or an overlap found during repair needs just one pair.
+    if (candidate === undefined || candidates.length === 2) {
+      const pair = left + String.fromCodePoint(next);
+      return grapheme_segments(pair)?.containing(0).segment !== pair;
+    }
+
+    if (candidate >= batchStart + splitBatchSize) {
+      batchStart = candidate;
+      let pairs = "";
+      const stop = Math.min(batchStart + splitBatchSize, candidates.length - 1);
+      for (let i = batchStart; i < stop && end < string.length; i++) {
+        const following = string.codePointAt(end);
+        // NUL isolates each pair. A second NUL after a one-unit character
+        // makes every slot left.length + 3 UTF-16 code units wide.
+        const padding = following > 0xffff ? "\0" : "\0\0";
+        pairs += left + String.fromCodePoint(following) + padding;
+        end += candidates[i + 1].length + pattern.length;
+      }
+      segments = grapheme_segments(pairs);
+    }
+    const offset = (candidate - batchStart) * (left.length + 3);
+    return !segments || segments.containing(offset).segment === left;
+  };
 }
 
 export function concat(xs) {
@@ -258,18 +353,6 @@ export function starts_with(haystack, needle) {
 
 export function ends_with(haystack, needle) {
   return haystack.endsWith(needle);
-}
-
-export function split_once(haystack, needle) {
-  if (needle === "") return Result$Error(Nil);
-  const index = haystack.indexOf(needle);
-  if (index >= 0) {
-    const before = haystack.slice(0, index);
-    const after = haystack.slice(index + needle.length);
-    return Result$Ok([before, after]);
-  } else {
-    return Result$Error(Nil);
-  }
 }
 
 const unicode_whitespaces = [
