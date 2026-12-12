@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed `string.replace` and `string_tree.replace` inserting text for an empty
+  pattern on JavaScript.
+
 ## v1.3.1 - 2026-12-07
 
 - Fix a bug where `string.replace` would produce incorrect results on the
